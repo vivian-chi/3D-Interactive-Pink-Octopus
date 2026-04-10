@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pink Octopus</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #F2D0D5; overflow: hidden; width: 100vw; height: 100vh; }
+    canvas { display: block; }
+    #loading {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      font-size: 18px;
+      letter-spacing: 0.05em;
+      color: #D4949E;
+      background: #F2D0D5;
+      pointer-events: none;
+      transition: opacity 0.4s ease;
+    }
+    #loading.hidden { opacity: 0; }
+  </style>
+</head>
+<body>
+  <div id="loading">loading...</div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.165.0/examples/jsm/"
+    }
+  }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+    // ─── Renderer ────────────────────────────────────────────────────────────
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    document.body.appendChild(renderer.domElement);
+
+    // ─── Scene ────────────────────────────────────────────────────────────────
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xF2D0D5);
+
+    // ─── Camera ───────────────────────────────────────────────────────────────
+    const camera = new THREE.PerspectiveCamera(35, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(0, 0.3, 7.5);
+    camera.lookAt(0, 0, 0);
+
+    // ─── Lights ───────────────────────────────────────────────────────────────
+    // Very bright, near-shadowless setup for soft pastel look
+    const ambient = new THREE.AmbientLight(0xFFF4F6, 2.2);
+    scene.add(ambient);
+
+    const hemi = new THREE.HemisphereLight(0xFFFFFF, 0xF8D8DF, 1.2);
+    scene.add(hemi);
+
+    const dirKey = new THREE.DirectionalLight(0xFFFFFF, 1.2);
+    dirKey.position.set(0, 5, 4);
+    dirKey.castShadow = true;
+    dirKey.shadow.mapSize.setScalar(1024);
+    dirKey.shadow.camera.near = 1;
+    dirKey.shadow.camera.far = 25;
+    dirKey.shadow.camera.left   = -3;
+    dirKey.shadow.camera.right  =  3;
+    dirKey.shadow.camera.top    =  3;
+    dirKey.shadow.camera.bottom = -3;
+    dirKey.shadow.radius = 12;
+    dirKey.shadow.bias   = -0.001;
+    scene.add(dirKey);
+
+    const dirFill = new THREE.DirectionalLight(0xFFEEF2, 1.0);
+    dirFill.position.set(0, -2, -3);
+    scene.add(dirFill);
+
+    const dirRim = new THREE.DirectionalLight(0xFFE8EE, 0.6);
+    dirRim.position.set(-3, 2, -2);
+    scene.add(dirRim);
+
+    // ─── Shadow plane ─────────────────────────────────────────────────────────
+    // Invisible plane that only receives the real cast shadow from the model
+    const shadowMat = new THREE.ShadowMaterial({ opacity: 0.20, transparent: true, depthWrite: false });
+    const shadowPlane = new THREE.Mesh(new THREE.PlaneGeometry(8, 6), shadowMat);
+    shadowPlane.rotation.x = -Math.PI / 2;
+    shadowPlane.position.y = -1.1;
+    shadowPlane.receiveShadow = true;
+    scene.add(shadowPlane);
+
+    // ─── State ────────────────────────────────────────────────────────────────
+    let model = null;
+    let mixer = null;
+    const clock = new THREE.Clock();
+
+    let isHovering = false;
+    let isPressed  = false;
+
+    let lastInteractionTime = Date.now();
+    let autoSpinning = false;
+    let autoSpinProgress = 0;
+    let autoSpinStartRotY = 0;
+    let userClickedSpin = false; // true when spin was triggered by click (not idle)
+
+    const mouse = new THREE.Vector2(-999, -999);
+    const raycaster = new THREE.Raycaster();
+    const meshes = [];
+
+    // Cursor-follow tilt state
+    let followTargetX = 0;
+    let followTargetY = 0;
+    let followX = 0;
+    let followY = 0;
+    let mouseHasEntered = false;
+
+    // Cursor-follow body position state
+    let posFollowX = 0;
+    let posFollowY = 0;
+    let cursorLastMovedAt = 0;
+
+    // ─── Load model ───────────────────────────────────────────────────────────
+    const loader = new GLTFLoader();
+    loader.load('Pink_Bubble_Octopus.glb', (gltf) => {
+      model = gltf.scene;
+
+      model.traverse((child) => {
+        if (child.isMesh) {
+          const originalMap = child.material.map;
+          if (originalMap) originalMap.colorSpace = THREE.SRGBColorSpace;
+
+          child.material = new THREE.MeshPhysicalMaterial({
+            map: originalMap,
+            color: new THREE.Color(0xFFF0F3),   // very light pastel pink tint
+            roughness: 0.75,                     // more matte = softer, no specular hardness
+            metalness: 0.0,
+            clearcoat: 0.0,
+            sheen: 0.3,
+            sheenColor: new THREE.Color(0xFFE8EC),
+            sheenRoughness: 0.6,
+            side: THREE.DoubleSide,
+          });
+          child.material.needsUpdate = true;
+          child.castShadow = true;
+          meshes.push(child);
+        }
+      });
+
+      scene.add(model);
+
+      // Hide loading overlay
+      const loadingEl = document.getElementById('loading');
+      loadingEl.classList.add('hidden');
+      setTimeout(() => loadingEl.remove(), 500);
+
+    }, undefined, (err) => {
+      console.error('Failed to load GLB:', err);
+    });
+
+    // ─── Interaction ──────────────────────────────────────────────────────────
+    function updateMouse(clientX, clientY) {
+      mouse.x =  (clientX / window.innerWidth)  * 2 - 1;
+      mouse.y = -(clientY / window.innerHeight) * 2 + 1;
+    }
+
+    function onAnyInteraction() {
+      lastInteractionTime = Date.now();
+      if (autoSpinning && !userClickedSpin) {
+        autoSpinning = false;
+      }
+    }
+
+    window.addEventListener('mousemove', (e) => {
+      updateMouse(e.clientX, e.clientY);
+      followTargetX =  (e.clientX / window.innerWidth)  * 2 - 1;
+      followTargetY = -(e.clientY / window.innerHeight) * 2 + 1;
+      mouseHasEntered = true;
+      cursorLastMovedAt = Date.now();
+      onAnyInteraction();
+    });
+    window.addEventListener('mousedown', (e) => {
+      onAnyInteraction();
+      if (isHovering) {
+        isPressed = true;
+        if (model && !autoSpinning) {
+          autoSpinning = true;
+          autoSpinProgress = 0;
+          autoSpinStartRotY = model.rotation.y;
+          userClickedSpin = true;
+        }
+      }
+    });
+    window.addEventListener('mouseup', () => {
+      isPressed = false;
+      onAnyInteraction();
+    });
+    window.addEventListener('wheel',    onAnyInteraction);
+    window.addEventListener('keydown',  onAnyInteraction);
+
+    window.addEventListener('touchstart', (e) => {
+      const t = e.touches[0];
+      updateMouse(t.clientX, t.clientY);
+      onAnyInteraction();
+      isPressed = true;
+      if (isHovering && model && !autoSpinning) {
+        autoSpinning = true;
+        autoSpinProgress = 0;
+        autoSpinStartRotY = model.rotation.y;
+        userClickedSpin = true;
+      }
+    }, { passive: false });
+
+    window.addEventListener('touchmove', (e) => {
+      const t = e.touches[0];
+      updateMouse(t.clientX, t.clientY);
+      onAnyInteraction();
+      // prevent scroll only if we're hitting the model
+      if (isHovering) e.preventDefault();
+    }, { passive: false });
+
+    window.addEventListener('touchend', () => {
+      isPressed = false;
+      onAnyInteraction();
+    });
+
+    // ─── Resize ───────────────────────────────────────────────────────────────
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // ─── Animate ──────────────────────────────────────────────────────────────
+    function animate() {
+      requestAnimationFrame(animate);
+
+      const delta = clock.getDelta();
+      const t     = clock.getElapsedTime();
+
+      if (mixer) mixer.update(delta);
+
+      if (model) {
+        // — Cursor-attracted body position
+        if (mouseHasEntered) {
+          const cursorIdle = (Date.now() - cursorLastMovedAt) > 300;
+          if (cursorIdle) {
+            // Cursor stopped: slowly flow all the way to cursor world position
+            posFollowX += (followTargetX * 2.4 - posFollowX) * 0.018;
+            posFollowY += (followTargetY * 1.2 - posFollowY) * 0.018;
+          } else {
+            // Cursor moving: responsive partial follow
+            posFollowX += (followTargetX * 1.0 - posFollowX) * 0.06;
+            posFollowY += (followTargetY * 0.5 - posFollowY) * 0.06;
+          }
+        }
+
+        // — Floating drift (Lissajous) blended with cursor pull
+        const aspect = window.innerWidth / window.innerHeight;
+        const xScale = Math.min(1, aspect / 1.5);
+
+        // Gentle floating bob — faster oscillation layered on top for watery feel
+        const bobX = Math.sin(t * 0.72 + 1.3) * 0.07 + Math.cos(t * 1.05 + 0.5) * 0.04;
+        const bobY = Math.sin(t * 0.85 + 0.7) * 0.09 + Math.cos(t * 0.55) * 0.05;
+
+        model.position.x = THREE.MathUtils.clamp(
+          (Math.sin(t * 0.13) * 0.75 + Math.cos(t * 0.07) * 0.28) * xScale * 0.6 + posFollowX * 0.4 + bobX,
+          -1.2, 1.2
+        );
+        model.position.y = THREE.MathUtils.clamp(
+          (Math.sin(t * 0.17) * 0.32 + Math.cos(t * 0.11) * 0.14) * 0.6 + posFollowY * 0.4 + bobY,
+          -0.55, 0.55
+        );
+        model.position.z = THREE.MathUtils.clamp(
+          Math.sin(t * 0.09) * 0.38 + Math.cos(t * 0.14) * 0.18,
+          -0.55, 0.55
+        );
+
+        // — Shadow plane follows octopus X/Y/Z; always 1.1 below so body never intersects
+        shadowPlane.position.x = model.position.x;
+        shadowPlane.position.y = model.position.y - 1.1;
+        shadowPlane.position.z = model.position.z;
+        const t_h = (model.position.y + 0.55) / 1.1;
+        shadowMat.opacity = 0.22 - t_h * 0.14;        // 0.22 → 0.08
+
+        // — Raycast hover detection
+        raycaster.setFromCamera(mouse, camera);
+        const hits = raycaster.intersectObjects(meshes, false);
+        const wasHovering = isHovering;
+        isHovering = hits.length > 0;
+
+        if (isPressed && isHovering) {
+          document.body.style.cursor = 'grabbing';
+        } else {
+          document.body.style.cursor = 'default';
+          if (isPressed && !isHovering) isPressed = false;
+        }
+
+        // — Auto-spin trigger
+        const idleMs = Date.now() - lastInteractionTime;
+        if (idleMs > 30000 && !autoSpinning && !isHovering && !isPressed) {
+          autoSpinning = true;
+          autoSpinProgress = 0;
+          autoSpinStartRotY = model.rotation.y;
+        }
+
+        // — Cursor-follow smooth tracking
+        if (mouseHasEntered) {
+          followX += (followTargetX - followX) * 0.10;
+          followY += (followTargetY - followY) * 0.10;
+        }
+
+        // — Rotation
+        if (autoSpinning) {
+          autoSpinProgress += delta / 1.0;
+          const p = Math.min(autoSpinProgress, 1.0);
+          const ease = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+          model.rotation.y = autoSpinStartRotY + ease * Math.PI * 2;
+          if (autoSpinProgress >= 1.0) {
+            autoSpinning = false;
+            userClickedSpin = false;
+            lastInteractionTime = Date.now();
+            // Reset to start angle (visually identical, but clean value so cursor-follow doesn't unwind)
+            model.rotation.y = autoSpinStartRotY;
+          }
+        } else {
+          // Face turns toward cursor — primary direction signal
+          const yTarget = mouseHasEntered ? followTargetX * 0.85 : 0;
+          model.rotation.y += (yTarget - model.rotation.y) * 0.08;
+        }
+
+        // — Cursor-follow tilt: X = look up/down, Z = slight lean
+        model.rotation.x = -followY * 0.40 + Math.sin(t * 0.23) * 0.03;
+        model.rotation.z = -followX * 0.10 + Math.cos(t * 0.19) * 0.02;
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    animate();
+  </script>
+</body>
+</html>
