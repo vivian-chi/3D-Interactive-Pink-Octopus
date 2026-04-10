@@ -2,6 +2,8 @@
 
 A stunning, lightweight 3D interactive vignette featuring a stylized pink octopus. Built with Three.js and modern vanilla JavaScript.
 
+[**🔗 View Live Demo!**](https://vivian-chi.github.io/3D-Interactive-Pink-Octopus/)
+
 ![Project Preview](preview.png)
 
 ## ✨ Features
@@ -48,7 +50,3 @@ The project focuses on a "Pastel Premium" aesthetic:
 ## 📄 License
 
 This project is licensed under the **MIT License** - see the [LICENSE](LICENSE) file for details.
-
----
-
-*Created with ❤️ by [Your Name/Handle]*
